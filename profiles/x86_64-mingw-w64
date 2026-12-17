@@ -12,12 +12,14 @@
 # toolchainFile, which points at:
 # build/windows-x86_64-release/generators/conan_toolchain.cmake.
 #
-# No compiler.cstd: Ubuntu 24.04's MinGW-w64 GCC is 13 and Conan only
-# accepts cstd=23 from GCC 14. The project still builds as C23 because
-# pk_project_setup(C_STANDARD 23) is ran whenever Conan doesn't set a C
-# standard.
+# No plain compiler.cstd: Ubuntu 24.04's MinGW-w64 GCC is 13 and Conan only
+# accepts cstd=23 from GCC 14. The project's own standards come from
+# 'standards' ('&:' only), which Conan doesn't check, so it still builds as
+# C23 (-std=c2x).
 
 {% set compiler, version, compiler_exe = detect_api.detect_gcc_compiler("x86_64-w64-mingw32-gcc") %}
+
+include(standards)
 
 [settings]
 os=Windows
@@ -36,7 +38,10 @@ build_type=Release
 
 [conf]
 tools.cmake.cmaketoolchain:generator=Ninja
-tools.cmake.cmaketoolchain:user_toolchain=["{{ os.path.join(profile_dir, "..", "cmake", "toolchains", "x86_64-mingw-w64.cmake") }}"]
+# Forward slashes on purpose: Conan reads this as a quoted string, and the
+# backslashes os.path.join makes on Windows would turn "\t" and "\x86" into
+# other characters.
+tools.cmake.cmaketoolchain:user_toolchain=["{{ os.path.join(profile_dir, "..", "cmake", "toolchains", "x86_64-mingw-w64.cmake") | replace("\\", "/") }}"]
 tools.cmake.cmake_layout:build_folder_vars=["settings.os", "settings.arch", "settings.build_type"]
 
 tools.build:compiler_executables={"c": "x86_64-w64-mingw32-gcc", "cpp": "x86_64-w64-mingw32-g++"}

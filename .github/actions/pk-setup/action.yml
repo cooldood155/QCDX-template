@@ -45,14 +45,28 @@ outputs:
 runs:
   using: composite
   steps:
+    # Windows Defender scans every file written and takes sooooo long,
+    # off on this throwaway runner
+    - name: Stop Windows Defender scanning
+      if: runner.os == 'Windows'
+      continue-on-error: true
+      shell: pwsh
+      run: |
+        Set-MpPreference -DisableRealtimeMonitoring $true
+        Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP
+
+    # Only when less than 20 GB (takes ~2 minutes)
     - name: Free disk space
       if: runner.os == 'Linux'
       shell: bash
       run: |
-        df -h /
-        sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
-          /opt/hostedtoolcache/CodeQL
-        df -h /
+        free_gb=$(df --output=avail -BG / | tail -1 | tr -dc '0-9')
+        echo "free: ${free_gb}G"
+        if [ "$free_gb" -lt 20 ]; then
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL
+          df -h /
+        fi
 
     # -------------------------------------------------------------------------
     #  Linux and macOS
@@ -71,8 +85,8 @@ runs:
       shell: bash
       run: python -m pip install --disable-pip-version-check "conan==${{ inputs.conan-version }}"
 
-    # Conan only accepts compiler.cstd=23 from GCC 14. apt should only run when
-    # something is missing.
+    # Linux builds with GCC 14 (Ubuntu 24.04's default is 13, which the cross
+    # targets keep testing). apt should only run when something is missing.
     - name: Install Linux packages
       if: runner.os == 'Linux'
       shell: bash
@@ -141,13 +155,17 @@ runs:
         msystem: ${{ inputs.msystem }}
         update: true
         # base-devel: make, diffutils, autotools, etc. for Conan's autotools
-        # recipes (NO gcc, the compiler comes from pacboy's toolchain)
+        # recipes (NO gcc, the compiler comes from pacboy's toolchain).
+        # python-yaml, python-markupsafe: Conan needs them and pip has no
+        # MinGW wheels
         install: git base-devel
         pacboy: >-
           toolchain:p
           cmake:p
           ninja:p
           python-pip:p
+          python-yaml:p
+          python-markupsafe:p
           pkgconf:p
           ${{ inputs.compiler-cache == 'true' && 'ccache:p' || '' }}
 

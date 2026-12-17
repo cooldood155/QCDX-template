@@ -33,6 +33,192 @@ and/or fixes that directly impact users and is not logged in this document.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-17
+
+### Added
+
+- Fetch cache: the fetch manager downloads each package once per pin into
+  `~/.pk/fetch/` and every tree and project reuses it (with ccache, its
+  compiled files too). `PK_FETCH_CACHE` moves it, `PK_FETCH_CACHE=OFF` keeps
+  each tree's own copy.
+- QCDX's tests run in parallel (`python -m pytest -n auto`, pytest-xdist, in
+  CI too); the ones that build projects are marked `slow`.
+- `pk new` with no name, on a terminal, asks for the name and every choice
+  (tree, package manager, test framework, generator, standards, license,
+  description), numbered, with your `pk config` defaults as what Enter keeps.
+  Without a terminal a missing name is still an error, so scripts and CI
+  never wait for an answer.
+- `AGENTS.md` in every new project: the rules, commands, error workflow and
+  conventions an AI agent (or a new contributor) needs to work on it through
+  `pk`. QCDX has its own for work on QCDX.
+- Toolchains: `pk build --toolchain=NAME` (gcc, clang, gcc-14, a path, or
+  auto) builds a tree with that compiler instead of the one `PATH`, `CC` or
+  the MSYS2 environment would give, and the tree remembers it.
+  `PK_TOOLCHAIN` in pk.conf is the project's default, `build.toolchain` in
+  `pk config` yours. Conan follows it through the native profile (`PK_CC`,
+  `PK_CXX`), and the dependencies reinstall when it changes. `pk status`
+  shows each tree's compiler.
+- Test frameworks: `pk_create_test(... FRAMEWORK catch2|gtest|doctest|boost|none)`
+  and `pk new --tests=FRAMEWORK` (`new.tests` in `pk config`). pk_create_test
+  finds the framework's package and includes its CMake module itself; each
+  framework discovers its test cases its own way (Boost.Test and `none`, plain
+  executables passing when `main()` returns 0, are one CTest test each). `pk
+  new` writes the framework's deps.json entry and a sample test. Tested with
+  every framework on the system and fetch managers.
+- `pk new --deps=none`: no package at all (the system manager, no CMake pin,
+  plain tests unless `--tests` says otherwise); builds, tests and stages with
+  only CMake, Ninja, Python and a compiler.
+- `pk build` locks a deps.json package `conan.lock` doesn't pin yet (`pk dep
+  lock`) before installing, instead of failing on the lock.
+- `pk_create_test(... PRIVATE_INCLUDES <dir-or-file>...)`: tests can include
+  the library's private headers. Each path is a directory, or a file meaning
+  its directory, relative to the calling `CMakeLists.txt` or the project
+  root; one that doesn't exist stops the configure and says where it looked.
+- Generators: `pk build -G NAME` (`--generator`) builds a tree with another
+  CMake generator, remembered per tree; `pk generator NAME` changes the
+  project's default (the base preset, and the generator Conan builds the
+  dependencies with); `pk new --generator=NAME` and `new.generator` in
+  `pk config`. Aliases: make, mingw, msys, nmake, multi, xcode, vs.
+  Multi-config generators get one build type per tree
+  (`CMAKE_CONFIGURATION_TYPES`, `--config`, `ctest -C`) and build into `bin/`
+  and `lib/` like the others, so `run`, `test`, `install` and `stage` don't
+  change. Tested: Ninja, Unix Makefiles, Ninja Multi-Config. `pk status`, the
+  banner and `pk doctor` know a tree's generator; make's progress lines stay
+  quiet like ninja's.
+- Package managers: `deps.json`'s `"manager"` is `conan` (the default),
+  `fetch` or `system`. `fetch` has CMake download each package's source while
+  configuring (FetchContent), pinned by the git tag or the archive's sha256 in
+  its new `"fetch"` entry; `system` finds what the system has. The same
+  `"cmake"` section is found and linked either way, so `CMakeLists.txt` doesn't
+  change. `pk new --deps=MANAGER`, `pk config set new.deps MANAGER`, and
+  `pk dep switch MANAGER` to move a project (it fills in the `"fetch"` entries
+  QCDX knows and adds or drops the native presets' Conan toolchain). Neither
+  needs Conan installed. Cross builds, `verify`, `package`, `release` and the
+  other `pk dep` commands still need Conan and say so (PK301). A fetched
+  archive that doesn't match its sha256 stops the configure (PK507).
+- `pk std`: shows the project's C and C++ standards and changes them
+  (`pk std 20 17`, `pk std --c=11`, `-n` to see what would change). They now
+  live in `profiles/standards`, a Conan profile every other profile includes,
+  and `pk std` keeps `pk_project_setup()` in `CMakeLists.txt` the same. On a
+  project made with 0.3.x or older, the first `pk std CXX C` creates
+  `profiles/standards` and makes every profile include it.
+- `pk new --cxx-std=N --c-std=N`: a project's standards from the start.
+- `pk config` (`list`, `get`, `set`, `unset`, `path`): per-user defaults for
+  `pk new` in `~/.pk/config` (`PK_HOME` moves it): tree, parts to leave out,
+  author, license, url (`{name}` becomes the project's name), first version,
+  git, and the standards. Flags given to `pk new` win. A wrong line is skipped
+  with a warning, never stopping `pk new`. `pk new --git` undoes
+  `new.git=off`.
+- `pk_dev`: `pipx install -e . --suffix=_dev` in a QCDX clone installs it as
+  `pk_dev` next to the released `pk`. Messages, fixes and help name the
+  command that was run, and `pk --version` says when QCDX runs from a source
+  checkout.
+- `pk doctor` checks versions, not only that tools exist: Python 3.9+, CMake
+  3.30+, Conan 2.4 or newer below 3, the compiler against the project's
+  standards, and the MSYS2 environment (MINGW64 and MSYS aren't supported).
+  Every problem prints the command that fixes it, and it says when
+  `profiles/standards` and `pk_project_setup()` disagree.
+- `docs/DISTRIBUTION.md`: what a major, minor and patch version mean, for
+  QCDX and for a `pk new` project's ABI. `docs/RELEASING.md`: every step of a
+  QCDX release.
+- `pk full-clean --keep-deps`: deletes everything `full-clean` does except
+  Conan's output (every folder in `build/` with Conan's toolchain, and the
+  presets Conan wrote). The next build only configures and compiles, it
+  doesn't reinstall the dependencies.
+- Error codes: every error pk reports has one (`error[PK401]`) and the same
+  shape: `why` (the cause pk read from Conan's, CMake's or the compiler's
+  output), `fix` (what to do, or a change pk can make), `log` and `docs`
+  (this kit's documents, CMake's and Conan's). Conan's `ERROR` lines, CMake's
+  `CMake Error` block or the first failed compile come first, without the
+  rest of the output. Typos in commands, flags and build types name what
+  they most likely meant. An error the kit's CMake raises points at the line
+  of your `CMakeLists.txt` that called it, and says which files the build
+  noticed were removed. Errors are read by one module per tool
+  (`scripts/pklib/readers/`: CMake, ninja, GCC/Clang/MSVC, ctest, Conan), so
+  another tool is one more module, and a project can add its own in
+  `scripts/helpers/pk/readers/`. Known package bugs are recognized too, like
+  Conan Center's wxwidgets on MinGW looking for libraries under names the
+  build didn't use (`pk fix` sets the option that fixes it).
+- `pk fix`: applies the last error's fix after asking (runs the command, or
+  edits the file, e.g. a profile's `compiler.cstd` the compiler doesn't
+  take), then runs the command that failed again. `-n` shows the plan,
+  `--yes` doesn't ask.
+- `pk explain CODE`: what an error code means, its usual causes and where to
+  read more. Without a code it explains the last error; `--list` lists every
+  code. Works outside a project too.
+- clang-tidy cache: set `PK_TIDY_CACHE_DIR` (or `<PREFIX>_SA_CACHE_DIR`) and
+  `scripts/tidy_cache.py` skips a source that passed before with the same
+  code, comments, `.clang-tidy` files and command, so only what a change
+  touches is checked again. A source with a finding is always checked again.
+  Meant for CI, with the folder kept between runs like ccache's.
+- `PK_SKIP_STAGES` in `verify.conf`: stages left out for every target, e.g.
+  `library_matrix` when every library is locked to one type.
+
+### Changed
+
+- The native profile no longer sets `compiler.cppstd` and `compiler.cstd`
+  for everything. The project's standards are set for the project only
+  (`&:`), and dependencies build with the default profile's standard (what
+  `conan profile detect` picked, e.g. `gnu17`), as the cross profiles already
+  did. Conan Center has prebuilt binaries for that, so fewer packages build
+  from source; the first build after upgrading reinstalls the dependencies.
+- GCC 13 (Ubuntu 24.04's default) builds the default C++23 / C23 project
+  natively: Conan's profile plugin only checks plain `compiler.cstd`, which
+  the profiles no longer set. `CC=gcc-14` isn't needed any more.
+- The README starts from installing QCDX and `pk new`, not from the GitHub
+  template, and its requirements match `REQUIREMENTS.md` (Python 3.9+, Conan
+  2.4+, no MSVC yet).
+- `pk build`, `configure`, `deps`, `test`, `install` and the other build
+  commands are quiet: one line per step (with what the tool is doing right
+  now on a terminal, then its time), plus warnings, failing tests and errors.
+  The whole output of each step is kept in `build/pk-logs/`. `-v`/`--verbose`
+  shows every command and all of its output with Conan, CMake, the build tool
+  and ctest at their most detailed (it only added `cmake --build -v` before).
+  `PK_VERBOSE=1` makes verbose the default; `-n` still prints the commands.
+- verify's `install` stage only builds the tree again from scratch when
+  `library_matrix` ran before it; otherwise it installs the tree already built.
+- `pk-setup` no longer frees disk space at the start of every Linux job (about
+  2 minutes): the runner has plenty for a build from the caches.
+
+### Fixed
+
+- `pk_project_setup(CXX_STANDARD .. C_STANDARD ..)` was silently overruled
+  by the native profile's standards, which Conan's toolchain hands to CMake
+  first. `pk std` now writes both, and `pk doctor` says when they differ.
+- A native build with GCC 13 failed with `compiler.cstd=23 is not supported by
+  gcc 13` (PK401) on a fresh project.
+- `README.md` and `BUILDING.md` listed MSVC as supported; it isn't yet.
+  `DISTRIBUTION.md` and `RELEASING.md`, which this changelog points to, were
+  placeholders. Typos and wrong paths in the docs (`PLATFORMS.md` named
+  `scripts/helpers/releases/release/release.conf`, `REQUIREMENTS.md`
+  misspelled `compiler.cppstd`); `tests/test_docs.py` now catches the known
+  ones.
+- `pk list` inside a project crashed with `KeyError` when listing libraries
+  because it looked up a non-existent `libraries` layout key instead of
+  `headers`.
+- Error reporting and `pk explain` crashed on Windows (`ValueError: path is
+  on mount ..., start on mount ...`) when formatting paths or doc links across
+  different drive letters, and could fail on non-UTF-8 console streams.
+- `pk dep check` and `pk dep rm` scanned the kit's CMake files as the project's
+  when the kit isn't at `cmake/projectkit` (a minimal or `.pk/` tree). Now they
+  skip the kit wherever the tree puts it.
+- Cross builds failed to configure on Windows ("include could not find
+  requested file"). The cross profiles built the toolchain path with
+  backslashes, and Conan read `\t` and `\x86` in it as a tab and another
+  character. The path now uses forward slashes.
+- `pk dep rm` and `pk dep lock --clean`: pruning `conan.lock` only looked at
+  one profile (`native` by default). This caused every package not for the
+  platform running the command to be dropped (gtk, glib, wayland, etc. for
+  Linux, dropped when `pk dep rm` ran from a Windows machine). The lock then
+  failed on those platforms. Pruning now checks every profile in `profiles/`,
+  keeps an entry if any of them uses it, and drops nothing if one of their
+  graphs can't be read. With more than one `--profile`, `pk dep lock --clean`
+  also re-resolved the other profiles' packages to their newest versions; their
+  pins stay now.
+- The clang-tidy and cppcheck versions always showed as `unknown`: CMake's
+  regex has no `{m,n}`, so the version never matched.
+
+
 ## [0.3.1] - 2026-11-09
 
 ### Changed
@@ -274,7 +460,8 @@ with a global `pk` command that creates projects and works inside them.
   `ci.yml`, then publishes the tested files to PyPI (trusted publishing) and
   GitHub Releases, with `SHA256SUMS` and provenance attestations.
 
-[Unreleased]: https://github.com/cooldood155/QCDX/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/cooldood155/QCDX/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/cooldood155/QCDX/releases/tag/v0.4.0
 [0.3.1]: https://github.com/cooldood155/QCDX/releases/tag/v0.3.1
 [0.3.0]: https://github.com/cooldood155/QCDX/releases/tag/v0.3.0
 [0.2.0]: https://github.com/cooldood155/QCDX/releases/tag/v0.2.0

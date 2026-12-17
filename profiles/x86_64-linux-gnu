@@ -13,18 +13,28 @@
 # toolchainFile, which points at
 # build/Linux-x86_64-Release/conan_toolchain.cmake.
 
+{% set compiler, version, compiler_exe = detect_api.detect_gcc_compiler("x86_64-linux-gnu-gcc") %}
+{% if not compiler and platform.machine() in ["x86_64", "arm64"] %}
+  {% set compiler, version, compiler_exe = detect_api.detect_gcc_compiler("gcc") %}
+{% endif %}
+
+include(standards)
+
 [settings]
 os=Linux
 arch=x86_64
-compiler=gcc
-compiler.version=13
-compiler.cppstd=23
+compiler={{ compiler }}
+compiler.version={{ detect_api.default_compiler_version(compiler, version) }}
+compiler.cppstd=gnu17
 compiler.libcxx=libstdc++11
 build_type=Release
 
 [conf]
 tools.cmake.cmaketoolchain:generator=Ninja
-tools.cmake.cmaketoolchain:user_toolchain=["{{ os.path.join(profile_dir, "..", "cmake", "toolchains", "x86_64-linux-gnu.cmake") }}"]
+# Forward slashes on purpose: Conan reads this as a quoted string, and the
+# backslashes os.path.join makes on Windows would turn "\t" and "\x86" into
+# other characters.
+tools.cmake.cmaketoolchain:user_toolchain=["{{ os.path.join(profile_dir, "..", "cmake", "toolchains", "x86_64-linux-gnu.cmake") | replace("\\", "/") }}"]
 tools.cmake.cmake_layout:build_folder_vars=["settings.os", "settings.arch", "settings.build_type"]
 tools.build:skip_test=True
 

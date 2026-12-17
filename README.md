@@ -34,15 +34,16 @@ belong in QCDX, a commit made here is overwritten by the next release.
 | CMake | 3.30 or newer |
 | Ninja | any recent |
 | Python | 3.9 or newer |
-| Conan | 2.x |
+| Conan | 2.4 or newer, below 3 |
 | Git | any recent |
-| Compiler | GCC 13+, Clang 18+, AppleClang 15+ or MSVC 19.30+ |
+| Compiler | GCC 13+, Clang 18+ or AppleClang 15+ (MSVC is not supported yet) |
 
 The scripts are Python and run from any shell. On Windows outside an MSYS2
 shell, start them as `python scripts\pk.py ...`.
 
-The default standards are C++23 and C23. Every supported OS, architecture and
-toolchain combination is listed in [`docs/BUILDING.md`](docs/BUILDING.md).
+The default standards are C++23 and C23; `pk std` changes them. Every
+supported OS, architecture and toolchain combination is listed in
+[`docs/BUILDING.md`](docs/BUILDING.md).
 
 ## Quick start
 
@@ -82,8 +83,11 @@ Either way, check the tools, then build, run and test:
 ```
 
 The first `build` installs the Conan dependencies and runs the CMake
-configuration; later builds only rebuild. Every Conan and CMake command `pk`
-runs is printed before it runs, and `-n` prints them without running anything.
+configuration; later builds only rebuild. Each step is one line, with the
+whole output kept in `build/pk-logs/`; `-v` shows every Conan and CMake command
+and all of its output, and `-n` prints the commands without running anything.
+When something fails, `pk fix` fixes it and `pk explain` says what the error
+means.
 
 Then replace this README with your own project's.
 

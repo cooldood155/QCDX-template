@@ -1,8 +1,10 @@
 # pk.py
 
 One command line for every day-to-day workflow of a projectkit'd project. `pk`
-decides which Conan and CMake steps a request needs, runs only those, and
-prints every command before it runs it.
+decides which Conan and CMake steps a request needs and runs only those, one
+line per step (`--verbose` shows every command and all of its output). When
+something fails it says why, how to fix it and where to read more, and
+`pk fix` applies the fix.
 
 ```bash
 ./scripts/pk.py build            # deps + configure + build, Debug
@@ -26,7 +28,7 @@ scripts), `pk build` then works anywhere inside the project, with
 tab completion for commands, flags, build types and app names.
 
 If you want to define a `pk` function that works in any `QCDX` templated
-project, save the funtion to a file once, then nothing depends on where the
+project, save the function to a file once, then nothing depends on where the
 script is located. Replace `$HOME` with any absolute prefix you wish:
 
 ```bash
@@ -46,7 +48,7 @@ type pk
 | `test`      | turn tests on, build, run ctest (`-R`, `-L`, args after `--`)   |
 | `configure` | deps, then always reconfigure (args after `--` go to CMake)     |
 | `deps`      | Conan install for one build type (args after `--` go to Conan)  |
-| `dep`       | manage `deps.json` and `conan.lock`, see `PK_DEP.md`            |
+| `dep`       | manage `deps.json` and `conan.lock`; `dep switch` the manager   |
 | `install`   | build, then `cmake --install` into `stage/` or `--prefix`       |
 | `stage`     | fresh install into `stage/`, checked like verify, with a report |
 | `rebuild`   | delete the build tree, then build                               |
@@ -58,16 +60,20 @@ type pk
 | `format`    | clang-format all C/C++ files, `--check` only reports            |
 | `status`    | build trees, their options, Conan output, compile_commands.json |
 | `list`      | build types, apps, cross targets and whether each is ready      |
-| `doctor`    | required and optional tools; `--fix` creates Conan's profile    |
+| `doctor`    | tools, versions, standards; `--fix` creates Conan's profile     |
+| `fix`       | apply the last error's fix, then run the failed command again   |
+| `explain`   | what an error code means (`why` too); the last error without one|
 | `sync`      | update the kit from the QCDX template, as one commit            |
 | `tree`      | show, check, draw or change where each part lives (`TREE.md`)   |
 | `verify`    | runs `scripts/verify.py` with the given arguments               |
 | `package`   | runs `scripts/package.py` with the given arguments              |
 | `release`   | runs `scripts/release.py` with the given arguments              |
 | `rename`    | runs `scripts/bootstrap.py` with the given arguments            |
+| `std`       | show or set the project's C and C++ standards (`pk std 20 17`)  |
+| `generator` | show or set the project's default CMake generator               |
 | `shell-init`| prints the `pk` function and completion for `~/.bashrc`         |
 
-Shortcuts: `b` build, `r` run, `t` test, `c` configure, `i` install, `st`
+Shortcuts: `b` build, `r` run, `t` test, `c` configure, `i` install,
 `st` status, `ls` list, `fmt` format, `purge` or `distclean` full-clean,
 `upgrade` sync, plus any *unambiguous* prefix.
 
@@ -78,7 +84,7 @@ Build types are `debug` (`d`), `release` (`r`), `relwithdebinfo` (`rwd`) and
 
 **Dependencies.** After each install pk writes `build/<Type>/pk-deps.stamp`
 with a checksum of `conanfile.py`, `deps.json`, `conan.lock` and the profiles
-used. Conan runs again only when that checksum changes, the toolchain is
+used (`profiles/standards` included). Conan runs again only when that checksum changes, the toolchain is
 missing, `--update` is given, or the tests need Catch2 and the last install
 skipped it. Without tests pk passes `tools.build:skip_test=True` and
 `tools.graph:skip_test=True`, so Catch2 is neither downloaded nor built.
@@ -101,6 +107,206 @@ cannot be run: `run`, `test`, `memcheck` and `sanitize` refuse `-x`.
 **Variants.** `--variant=NAME` builds in `build/<preset>-NAME`, a separate tree
 with its own remembered options. `analyze`, `memcheck` and `sanitize` use one
 automatically so your normal tree keeps compiling quick.
+
+## Toolchains
+
+Which compiler builds a tree is picked on purpose, not by whatever is first on
+`PATH` or in `CC`:
+
+```bash
+pk build --toolchain=clang        # this tree; it remembers it
+pk build --toolchain=gcc-14       # a versioned one
+pk build --toolchain=/opt/llvm/bin/clang
+pk build --toolchain=auto         # back to detection
+```
+
+`PK_TOOLCHAIN=clang` in `scripts/helpers/pk/pk.conf` is the project's default,
+`pk config set build.toolchain clang` yours (every project). The flag wins,
+then the tree's remembered one, the project's, yours; with none of them,
+detection decides as before (`CC`/`CXX`, the MSYS2 environment, Conan's
+default).
+
+The C++ compiler is the C compiler's sibling (`clang` -> `clang++`, `gcc-14`
+-> `g++-14`, same folder). CMake gets both as `CMAKE_C_COMPILER` and
+`CMAKE_CXX_COMPILER`; Conan gets them through `PK_CC`/`PK_CXX`, which the
+native profile reads (it detects that compiler's version and sets
+`tools.build:compiler_executables`), and they're part of the dependency
+checksum, so switching reinstalls the dependencies for the new compiler. A
+tree that changes compiler configures from scratch. The banner and
+`pk status` show it; `pk doctor` checks your default.
+
+Projects made before QCDX 0.4.0 need the native profile's `PK_CC` lines for
+Conan to follow (copy them from QCDX's `template/profiles/native`); on the
+fetch and system managers it works without them.
+
+## Generators
+
+CMake is always the meta build system; the generator is the build system it
+writes for. The project's default is the `base` preset's `"generator"` in
+`CMakePresets.json`; `-G` picks another for one build tree:
+
+```bash
+pk generator                    # the default, and each tree's
+pk generator "Unix Makefiles"   # change the default (aliases: make, mingw, msys, multi, nmake, xcode, vs)
+pk build -G multi               # this tree only; it remembers it
+pk new rocket --generator=make  # from the start
+```
+
+A tree that changes generator is configured from scratch (`--fresh`). The
+banner and `pk status` show a tree's generator when it isn't Ninja, and
+`pk doctor` asks for that generator's tool (`ninja`, `make`,
+`mingw32-make` ...) instead of Ninja.
+
+A multi-config generator (Ninja Multi-Config, Visual Studio, Xcode) still
+gets one tree per build type: pk sets `CMAKE_CONFIGURATION_TYPES` to that one
+type and passes `--config` to the build and install and `-C` to ctest, and the
+kit builds into `bin/` and `lib/` with no `<config>/` folder. So `run`,
+`test`, `install` and `stage` work the same with every generator.
+
+Conan builds the dependencies with the project's generator when it's
+single-config, and with Ninja otherwise, so its output stays one folder per
+build type where the presets look for it (`pk generator` sets every
+profile's `tools.cmake.cmaketoolchain:generator`).
+
+Built and tested so far: Ninja, Unix Makefiles and Ninja Multi-Config. MinGW
+and MSYS Makefiles go through the same code as Unix Makefiles. NMake, Visual
+Studio and Xcode are accepted but untested: they need MSVC or Xcode support
+first. `pk verify` uses the project's default generator.
+
+## Standards
+
+The project's C and C++ standards live in two places that `pk std` keeps the
+same:
+
+- `profiles/standards`, a Conan profile that every other profile includes.
+  It sets `&:compiler.cppstd` and `&:compiler.cstd`: the `&:` means *this
+  project only*. Conan's toolchain hands them to CMake, so they win.
+- `pk_project_setup(CXX_STANDARD .. C_STANDARD ..)` in `CMakeLists.txt`,
+  which CMake uses when it configures without Conan.
+
+```bash
+pk std              # C++23  C23   from profiles/standards
+pk std 20           # C++20, C stays
+pk std 17 11        # C++17 and C11
+pk std --c=17 -n    # what would change, nothing written
+```
+
+C++ takes 17, 20, 23 or 26; C takes 99, 11, 17 or 23. The next build
+reinstalls the dependencies (the profile is in their checksum) and configures
+again.
+
+Dependencies are built with the default profile's standard (Conan's
+`profile detect` picks the compiler's own, e.g. `gnu17`), not the project's.
+Conan Center has prebuilt binaries for those, and Conan only checks plain
+`compiler.cstd` against the compiler, so GCC 13 builds a C23 project
+(CMake passes `-std=c2x`).
+
+On the `fetch` and `system` package managers there is no Conan toolchain, and
+`pk_project_setup()`'s standards are the ones CMake uses.
+
+A project made with QCDX 0.3.x or older has no `profiles/standards`: its
+profiles set the standards themselves, for the dependencies too. `pk std` shows them, and
+`pk std CXX C` creates `profiles/standards` and makes every profile include
+it (the native profile loses its `compiler.cppstd`/`compiler.cstd` lines,
+cross and CI profiles their `&:` ones). `pk doctor` says when the profile and
+`pk_project_setup()` disagree.
+
+## Output and errors
+
+Each step is one line; the time is added once it is done:
+
+```text
+demo  build  Debug  native  tree build/native-debug
+==> deps Debug (native): not installed yet  2.1s
+==> configure native-debug: new tree  1.6s
+src/demo/core.cpp: In function 'int unused(int)':
+src/demo/core.cpp:15:28: warning: unused variable 'y' [-Wunused-variable]
+==> build build/native-debug  1.4s, 1 warning
+done in 5.3s
+```
+
+On a terminal the step's line shows what the tool is doing right now. Only
+what needs reading is printed: compiler and CMake warnings when they happen,
+messages your own `CMakeLists.txt` prints, failing tests, and the error. The
+whole output of every step is kept in `build/pk-logs/<tree>.<step>.log`
+(`native-debug.build.log`, ...), overwritten by the next run of that step. On
+GitHub Actions a failed step also prints its whole output, folded in a group.
+
+`-v`/`--verbose` shows everything instead: each command line and every line
+of its output, live, with the tools at their most detailed (Conan `-vvv`,
+CMake `--log-level=TRACE`, `cmake --build -v`, `ctest -VV`). `PK_VERBOSE=1`
+in `pk.conf` or the environment makes it the default. `-n` prints the
+commands without running them.
+
+When a step fails, the tool's own lines that matter come first (Conan's
+`ERROR` lines, CMake's `CMake Error` block, the failed compile), then the
+error, always in this shape:
+
+```text
+error[PK401]: conan install failed for Debug (native)
+   why  Conan's profile plugin rejects compiler.cstd=23 for gcc 13; it takes 99, gnu99, 11, gnu11, 17, gnu17
+   fix  set compiler.cstd=17 in profiles/native
+        'pk fix' does it for you, then runs the failed command again
+    or  use a newer gcc, one Conan allows compiler.cstd=23 for
+   log  build/pk-logs/native-debug.deps.log
+  docs  https://docs.conan.io/2/reference/extensions/profile_plugin.html
+        https://docs.conan.io/2/reference/config_files/profiles.html
+        pk explain PK401
+```
+
+`why` is the cause pk read from the output, `fix` what to do (commands to
+copy, or a change pk can make), `docs` where to read more: this kit's
+documents, CMake's and Conan's. Paths and links are clickable in terminals
+that support it (`PK_LINKS=0` turns that off).
+
+**pk fix.** The last error is kept in `build/pk-last-error.json`. `pk fix`
+shows what it will do, asks, does it (runs the command, or edits the file),
+then runs the command that failed again. Typos are fixed the same way:
+`pk biuld` and `pk build --wererror` record the command they most likely
+meant. Errors only you can fix, like a compile error, are shown again
+instead. `pk fix -n` only shows the plan, `pk fix --yes` does not ask. A
+command that works afterwards forgets the error.
+
+**pk explain.** Every error has a code; `pk explain PK401` (or `401`) says what
+it means, the usual causes and links to read more, online ones included.
+Without a code it explains the last error; `pk explain --list` lists them.
+The global `pk` explains codes outside a project too.
+
+**Readers.** pk's core knows steps (deps, configure, build, test, install),
+not tools. What a tool prints is read by one module per tool in
+`scripts/pklib/readers/`: `cmake.py`, `ninja.py`, `compilers.py` (GCC, Clang,
+MSVC and their linkers, under any build tool), `ctest.py` and `conan.py`. A
+reader explains an error (code, why, fix), picks what a quiet step prints and
+which of the tool's lines go above the error, and names the tool's own
+documents for `pk explain`. A tool without a reader still works: its output
+is printed in full and a failure gets the step's general code. Supporting
+another package manager, build tool or compiler is one more module there.
+
+A project can add its own in `scripts/helpers/pk/readers/*.py` (wherever
+`pk tree` puts the helpers), loaded after the kit's, e.g. to explain an
+error of its own CMake code:
+
+```python
+from pklib.problems import fix_hint
+from pklib.readers import Diagnosis, reader
+
+@reader("configure", order=5)  # lower runs first; the kit's run at 10 to 70
+def no_assets(text, context):
+    if "assets/ is missing" in text:
+        return Diagnosis("PK500", "the assets were not downloaded", [fix_hint("./get-assets.sh")])
+```
+
+| Codes   | About                                                           |
+|---------|-----------------------------------------------------------------|
+| `PK1xx` | what was typed: commands, flags, values                         |
+| `PK2xx` | the project: its tree, presets, settings, cross targets         |
+| `PK3xx` | tools and the machine                                           |
+| `PK4xx` | dependencies: Conan, `pk dep`, `pk package`                     |
+| `PK5xx` | configure: CMake                                                |
+| `PK6xx` | build and install: the compiler and linker                      |
+| `PK7xx` | run and test                                                    |
+| `PK8xx` | `sync` and git                                                  |
+| `PK9xx` | the other tools: `tree`, `rename`, `release`, `verify`, `new`   |
 
 ## stage: a checked install you can parse
 
@@ -148,6 +354,12 @@ emptying, no checks, any `--prefix`.
   `ConanPresets.json`, `.ninja_deps`, `.ninja_log`
 - other CMake build directories: `build-*`, `cmake-build-*`
 - sanitizer logs in the project root: `asan.log.*`, `ubsan.log.*`
+
+`--keep-deps` deletes all of that except Conan's output: every folder in
+`build/` that has Conan's toolchain (`build/Debug/`, `build/Release/`, a cross
+target's...) and the presets Conan wrote (`CMakeUserPresets.json`,
+`ConanPresets.json`). The next build only configures and compiles, nothing is
+reinstalled.
 
 `--cache` also removes this package from the local Conan cache (what
 `package.py create` put there). `-n` only lists, `-y` skips the question, and
@@ -216,14 +428,15 @@ one sync only, so the committed file never points at one person's disk.
 | `-R`, `--filter` / `-L`, `--label`  | ctest selection                                 |
 | `--prefix=DIR`                      | install location                                |
 | `--no-consumer`                     | `stage` without the consumer project            |
+| `--keep-deps`                       | `full-clean` keeps Conan's output in `build/`   |
 | `--cache`                           | `full-clean` also empties the Conan cache entry |
-| `-y`, `--yes`                       | delete without asking                           |
+| `-y`, `--yes`                       | do not ask first (delete, `fix`)                |
 | `--from=URL\|PATH`                  | `sync` from another template URL or local clone |
 | `--branch=NAME`                     | `sync` from another template branch             |
 | `--base=COMMIT`                     | `sync` from this template commit, not the guess |
 | `--no-commit`                       | `sync` stages the update instead of committing  |
 | `-n`, `--dry-run`                   | print commands only                             |
-| `-v`, `--verbose`                   | full compiler command lines                     |
+| `-v`, `--verbose`                   | every command and all of its output, live       |
 
 Each command accepts only the flags that mean something to it; anything else
 is an error that names the command's help page.
@@ -242,11 +455,15 @@ PK_FORMAT_EXCLUDE="cmake/projectkit/ build/ stage/ _install/"
 PK_UPSTREAM_URL=https://github.com/cooldood155/QCDX.git # sync's template
 PK_UPSTREAM_BRANCH=main
 PK_SYNC_PATHS="cmake/projectkit scripts/pk.py scripts/verify.py scripts/package.py scripts/release.py scripts/bootstrap.py .github/actions/pk-setup"
+PK_VERBOSE=1                             # --verbose by default
 ```
 
 A fork of the template should set `PK_UPSTREAM_URL` to its own repository.
 
-`NO_COLOR=1` turns colors off.
+Defaults for new projects (`pk new`) are per user, not per project: `pk
+config`, in [`RUNNING_PK.md`](https://github.com/cooldood155/QCDX/blob/main/docs/RUNNING_PK.md#per-user-defaults).
+
+`NO_COLOR=1` turns colors off, `PK_LINKS=0` the clickable links.
 
 ## Limits
 

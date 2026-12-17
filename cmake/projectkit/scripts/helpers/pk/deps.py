@@ -28,13 +28,16 @@ import sys
 
 # pklib is in the kit's scripts folder, two levels up.
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+from pklib import standards  # noqa: E402
 from pklib import tree as pktree  # noqa: E402
 
 SCHEMA = 1
 KINDS = ("requires", "test", "tool")
 TRAITS = ("headers", "libs", "run", "visible", "transitive_headers",
           "transitive_libs", "force", "override")
-ENTRY_KEYS = ("ref", "kind", "options", "traits", "cmake", "notes")
+ENTRY_KEYS = ("ref", "kind", "options", "traits", "cmake", "fetch", "notes")
+MANAGERS = ("conan", "fetch", "system")
+FETCH_KEYS = ("git", "tag", "url", "sha256", "module_path")
 CMAKE_KEYS = ("package", "version", "components", "targets", "extra_targets")
 NAME_RE = re.compile(r"^[a-z0-9_][a-z0-9_.+-]*$")
 REF_RE = re.compile(r"^([a-z0-9_][a-z0-9_.+-]*)/(\S(?:.*\S)?)$")
@@ -186,7 +189,11 @@ class Repo:
                                   if k in clean["cmake"]}
             ordered[name] = clean
 
-        text = _dump_json({"schema": SCHEMA, "packages": ordered}) + "\n"
+        top = {"schema": SCHEMA}
+        if data.get("manager", "conan") != "conan":
+            top["manager"] = data["manager"]
+        top["packages"] = ordered
+        text = _dump_json(top) + "\n"
         if self.dry_run:
             info("would write deps.json:")
             for line in text.splitlines():
@@ -277,7 +284,24 @@ class Repo:
         """Conan command run for its output, even under --dry-run."""
         return self._exec(args, True, check, quiet)
 
-    def lock_create(self, update=False, clean=False):
+    def all_profiles(self):
+        """native first, then every other profile under profiles/ and any
+        --profile given. conan.lock covers all of them. The standards profile
+        is only ever included by the others, it is no profile of its own."""
+        folder = os.path.join(self.root, pktree.load_or_exit(self.root).rel("profiles"))
+        found = []
+        if os.path.isdir(folder):
+            found = sorted(n for n in os.listdir(folder)
+                           if os.path.isfile(os.path.join(folder, n)) and n != standards.PROFILE_NAME
+                           and not n.startswith(".") and not n.endswith(".md"))
+
+        ordered = [self.native]
+        for name in found + self.profiles:
+            if name not in ordered:
+                ordered.append(name)
+        return ordered
+
+    def lock_create(self, update=False):
         """Create or extend conan.lock; already-locked packages keep their pins.
         One lock covers all profiles via their graph."""
         for index, profile in enumerate(self.profiles):
@@ -291,12 +315,51 @@ class Repo:
             args += ["--lockfile-out=conan.lock"]
             if update:
                 args.append("--update")
-
-            # Only the first pass cleans; one profile cleaning would drop
-            # entries that only another profile needs.
-            if clean and index == 0:
-                args.append("--lockfile-clean")
             self.run(args)
+
+    def lock_prune(self):
+        """Drop the conan.lock entries no profile uses. Every profile counts
+        (all_profiles()): Conan's --lockfile-clean only knows the profile it
+        runs with, and drops what only the others need (gtk on Linux, etc.).
+        A profile whose graph can't be read = nothing is dropped."""
+        lock = self.load_lock()
+        if not lock:
+            return
+
+        used = set()
+        for profile in self.all_profiles():
+            args = ["graph", "info", "."] + self.profile_args(profile)
+            args += ["-c", "tools.graph:skip_test=False", "--lockfile=conan.lock",
+                     "--lockfile-partial", "--format=json"]
+            info("reading the Conan graph ({})".format(profile))
+            proc = self.capture(args, check=False, quiet=True)
+            if proc.returncode != 0:
+                errors = [line for line in (proc.stderr or "").splitlines() if "ERROR" in line]
+                warn("can't read the Conan graph for profile '{}'{}; nothing is pruned "
+                     "from conan.lock".format(profile, ": " + errors[-1] if errors else ""))
+                return
+            for node in json.loads(proc.stdout)["graph"]["nodes"].values():
+                ref = node.get("ref") or ""
+                if LOCK_REF_RE.match(ref):
+                    used.add(_ref_label(ref))
+
+        dropped = []
+        for section in ("requires", "build_requires"):
+            kept = []
+            for ref in lock.get(section, []):
+                if _ref_label(ref) in used:
+                    kept.append(ref)
+                else:
+                    dropped.append(_ref_label(ref))
+            lock[section] = kept
+
+        if not dropped:
+            return
+        info("no profile uses {}".format(", ".join(dropped)))
+        if self.dry_run:
+            info("would drop them from conan.lock")
+            return
+        write_atomic(self.lock_path, json.dumps(lock, indent=4) + "\n")
 
     def lock_remove(self, names):
         if not os.path.isfile(self.lock_path) or not names:
@@ -389,6 +452,8 @@ def validate_manifest(data):
 
     if data.get("schema") != SCHEMA:
         errors.append("'schema' must be {}".format(SCHEMA))
+    if data.get("manager", "conan") not in MANAGERS:
+        errors.append("'manager' must be one of {}".format(", ".join(MANAGERS)))
     packages = data.get("packages")
     if not isinstance(packages, dict):
         return errors + ["'packages' must be an object"]
@@ -406,6 +471,11 @@ def validate_manifest(data):
             if key not in ENTRY_KEYS:
                 errors.append("{}: unknown key '{}' (known: {})".format(
                     where, key, ", ".join(ENTRY_KEYS)))
+        fetch = entry.get("fetch")
+        if fetch is not None:
+            if not isinstance(fetch, dict) or any(k not in FETCH_KEYS or not isinstance(v, str)
+                                                  for k, v in fetch.items()):
+                errors.append("{}: 'fetch' is an object of strings: {}".format(where, ", ".join(FETCH_KEYS)))
 
         ref = entry.get("ref")
         match = REF_RE.match(ref) if isinstance(ref, str) else None
@@ -584,11 +654,12 @@ def discover_cmake(repo, name, entry):
 
 
 def _cmake_files(root):
+    kit = os.path.normpath(pktree.load_or_exit(root).rel("kit"))
     for here, dirs, files in os.walk(root):
         rel = os.path.relpath(here, root)
         dirs[:] = [d for d in dirs if d not in SCAN_SKIP_DIRS
                    and not d.startswith("cmake-build")
-                   and os.path.join(rel, d).replace("\\", "/") not in ("cmake/projectkit", "./cmake/projectkit")]
+                   and os.path.normpath(os.path.join(rel, d)) != kit]
 
         for fname in files:
             if fname == "CMakeLists.txt" or fname.endswith(".cmake"):
@@ -1130,10 +1201,11 @@ def cmd_rm(repo, args):
         del manifest["packages"][name]
         repo.save_manifest(manifest)
         before = repo.locked_versions(revisions=True)
-        if os.path.isfile(repo.lock_path):
-            repo.lock_create(clean=True)
         if repo.dry_run:
+            info("would prune conan.lock (every profile under profiles/)")
             return 0
+        if os.path.isfile(repo.lock_path):
+            repo.lock_prune()
         step("locked")
         _report_lock_changes(before, repo.locked_versions(revisions=True))
 
@@ -1178,7 +1250,10 @@ def cmd_lock(repo, args):
     with Transaction(repo):
         before = repo.locked_versions(revisions=True)
         step("lock ({})".format(", ".join(repo.profiles)))
-        repo.lock_create(clean=args.clean)
+        repo.lock_create()
+        if args.clean:
+            step("clean (every profile under profiles/)")
+            repo.lock_prune()
 
         if repo.dry_run:
             return 0
@@ -1426,6 +1501,8 @@ pk dep - manage third-party packages (deps.json + conan.lock)
   pk dep why <name>                    who pulls a package in, who uses it
   pk dep tree [<target>...]            per-target dependency trees
   pk dep tree --packages               the Conan graph on its own
+  pk dep switch conan|fetch|system     where packages come from ("manager");
+                                       the commands above need Conan
 
 Common flags: -n/--dry-run, --profile NAME (repeatable, default native)
 Details: pk dep <command> --help, cmake/projectkit/docs/PK_DEP.md
@@ -1489,7 +1566,8 @@ def build_parser():
     p.add_argument("names", nargs="*", help="packages to update (default: all)")
 
     p = sub.add_parser("lock", parents=[common])
-    p.add_argument("--clean", action="store_true", help="drop entries nothing needs")
+    p.add_argument("--clean", action="store_true",
+                   help="drop entries no profile under profiles/ uses")
 
     p = sub.add_parser("check", parents=[common])
     p.add_argument("--strict", action="store_true", help="unused packages are errors")
@@ -1528,7 +1606,14 @@ def main(argv):
         repo = Repo(find_root(), args.profile, args.dry_run)
         return COMMANDS[args.command](repo, args)
     except PkDepError as exc:
-        print("{} {}".format(_c("31", "error:"), exc), file=sys.stderr)
+        # the shape of pklib/problems.py, which this standalone script cannot import
+        first, _, rest = str(exc).partition("\n")
+        if rest:
+            print(rest, file=sys.stderr)
+        print("{}{}: {}".format(_c("1;31", "error"), _c("2", "[PK410]"), _c("1", first)), file=sys.stderr)
+        print("  {}  {}".format(_c("36", "docs"), "cmake/projectkit/docs/PK_DEP.md (or: pk dep help)"),
+              file=sys.stderr)
+        print("        {}".format(_c("2", "pk explain PK410")), file=sys.stderr)
         return 1
     except KeyboardInterrupt:
         return 130

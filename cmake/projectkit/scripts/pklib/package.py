@@ -7,7 +7,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Optional
 
 from . import tree as pktree
 from .common import (BUILD_TYPES, SCRIPTS_DIR, C, capture, confirm, entry, err, load_conf, native_path, out,
@@ -46,6 +46,7 @@ flags:
 class Package:
     def __init__(self, root: str) -> None:
         conf = load_conf(root, pktree.helper(root, "package/package.conf"))
+        self.runner: Optional[Callable[[List[str]], int]] = None
         self.root = root
         self.profile = conf.get("PK_PROFILE")
         self.host_profile = conf.get("PK_HOST_PROFILE")
@@ -69,6 +70,8 @@ class Package:
         out(f"{C.bold}--{C.reset} {message}")
 
     def run(self, argv: List[str]) -> int:
+        if self.runner is not None:
+            return self.runner(argv)
         out(f"{C.yellow}+{C.reset} {shown(argv)}")
         return 0 if self.dry_run else run(argv)
 
@@ -112,16 +115,26 @@ class Package:
         return [f"-tf={kit_test}"] if os.path.isdir(kit_test) else []
 
 
-def main(argv: List[str], root: Optional[str] = None) -> int:
-    return entry(_main, argv, root)
+def main(
+    argv: List[str],
+    root: Optional[str] = None,
+    runner: Optional[Callable[[List[str]], int]] = None
+) -> int:
+    return entry(lambda a, r: _main(a, r, runner=runner), argv, root)
 
 
-def _main(argv: List[str], given_root: Optional[str]) -> int:
+
+def _main(
+    argv: List[str],
+    given_root: Optional[str],
+    runner: Optional[Callable[[List[str]], int]] = None
+) -> int:
     root = repo_root(given_root, lambda d: os.path.isfile(os.path.join(d, "conanfile.py"))
                      or os.path.isfile(os.path.join(d, "conanfile.txt")),
                      "no conanfile.py found above {cwd}: set PK_REPO_ROOT")
     setup_output()
     pk = Package(root)
+    pk.runner = runner
     self_name = "./scripts/package.py"
 
     def usage(write=out) -> None:

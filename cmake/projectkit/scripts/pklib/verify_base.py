@@ -68,6 +68,7 @@ class Verify:
         self.setup_stages = conf.get("PK_SETUP_STAGES", "environment clean_slate").split()
         self.type_stages = conf.get("PK_TYPE_STAGES", " ".join(targets.DEFAULT_TYPE_STAGES)).split()
         self.final_stages = conf.get("PK_FINAL_STAGES", "reset").split()
+        self.skip_stages = conf.get("PK_SKIP_STAGES").split()
         self.exe_suffix = conf.get("PK_EXE_SUFFIX") if conf.is_set("PK_EXE_SUFFIX") else exe_suffix()
 
         self.keep = False
@@ -75,6 +76,7 @@ class Verify:
         self.build_type = ""
         self.preset = ""
         self.setup_failed = False
+        self.matrix_ran = False
         self.stage_number = 0
         self.pass_count = 0
         self.skip_count = 0
@@ -185,6 +187,12 @@ class Verify:
         self.build_type = ""
         return self.summary()
 
+    def consumer_generator(self) -> str:
+        """The project's generator, single-config (the consumer is one small build)."""
+        from . import generators
+
+        return generators.conan_generator(generators.preset_generator(self.root, "native-debug") or "Ninja")
+
     def toolchain(self, build_type: str) -> str:
         return native_path(os.path.join(self.root, "build", build_type, "generators",
                                         "conan_toolchain.cmake"))
@@ -261,6 +269,7 @@ class Verify:
     # conan install for this build type.
     def stage_library_matrix(self) -> bool:
         self.stage("Library type matrix")
+        self.matrix_ran = True
         for library_type in self.library_types:
             out(f"  -- {library_type} --")
             remove(os.path.join(self.root, "build", self.preset))
@@ -292,12 +301,14 @@ class Verify:
         remove(self.scratch_dir)
         return self.attempt("rebuild after removing the probe", ["cmake", "--build", f"build/{self.preset}"])
 
-    # Reconfigured from scratch because library_matrix left this tree set to
-    # its last library type.
+    # Reconfigured from scratch when library_matrix left this tree set to its
+    # last library type; without it the tree is already built and reused.
     def stage_install(self) -> bool:
         self.stage("Install and package metadata")
         stage = os.path.join(self.root, "stage")
-        remove(os.path.join(self.root, "build", self.preset))
+        if self.matrix_ran:
+            remove(os.path.join(self.root, "build", self.preset))
+            self.matrix_ran = False
         remove(stage)
 
         if not self.attempt(f"configure {self.preset}", ["cmake", "--preset", self.preset]):
@@ -358,10 +369,13 @@ class Verify:
                 file.write("int main() { return 0; }\n")
 
         build = os.path.join(consumer, "b")
+        # Conan's toolchain when the project has one; a project on the fetch
+        # or system manager has none, and its consumer needs none either.
+        toolchain = self.toolchain(self.build_type)
+        uses_toolchain = [f"-DCMAKE_TOOLCHAIN_FILE={toolchain}"] if os.path.isfile(toolchain) else []
         if not self.attempt(f"configure consumer ({self.build_type})", [
-                "cmake", "-S", native_path(consumer), "-B", native_path(build), "-G", "Ninja",
-                f"-DCMAKE_BUILD_TYPE={self.build_type}",
-                f"-DCMAKE_TOOLCHAIN_FILE={self.toolchain(self.build_type)}",
+                "cmake", "-S", native_path(consumer), "-B", native_path(build), "-G", self.consumer_generator(),
+                f"-DCMAKE_BUILD_TYPE={self.build_type}", *uses_toolchain,
                 f"-DCMAKE_PREFIX_PATH={native_path(stage)}"]):
             return False
         if not self.attempt(f"build consumer ({self.build_type})", ["cmake", "--build", native_path(build)]):
@@ -426,6 +440,9 @@ class Verify:
     # the rest of the list.
     def run_stage_list(self, stages: List[str]) -> bool:
         for name in stages:
+            if name in self.skip_stages:
+                self.skip(f"{name} (PK_SKIP_STAGES)")
+                continue
             method = getattr(self, f"stage_{name}", None)
             if method is None:
                 self.fail(f"unknown stage '{name}'")
