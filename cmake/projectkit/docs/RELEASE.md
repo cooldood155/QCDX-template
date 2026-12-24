@@ -2,7 +2,7 @@
 
 Exclusively builds what a release should ship: one archive per target, tested
 and ensured that it runs on a clean machine that knows nothing about the build
-toolchain, plus cheksums and *notes* (a dynamic list of strings used to collect
+toolchain, plus checksums and *notes* (a dynamic list of strings used to collect
 crucial compatibility metadata about compiled binaries).
 `.github/workflows/release.yml` only sets up its runners and calls the
 `release.py` script, so all steps run locally.
@@ -14,7 +14,7 @@ cmake/projectkit/scripts/pklib/release.py  // the implementation
 cmake/projectkit/scripts/pklib/targets.py  // target registry, shared with verify.py
 .github/actions/pk-setup/action.yml        // toolchain + Conan per target, shared with verify.yml
 .github/workflows/release.yml              // CI release pipeline
-scripts/release.py                         // rlease.py implementation wrapper
+scripts/release.py                         // release.py implementation wrapper
 scripts/helpers/release/release.conf       // project settings
 scripts/helpers/release/NOTES.md           // release notes template (optional)
 ```
@@ -28,8 +28,8 @@ git tag -s v1.2.0 -m "myproject 1.2.0"
 git push origin main v1.2.0
 ```
 
-The CI rlease workflow will then build every release target and create a
-**draft** release. Check it on GitHub Releases page and *Piblish* it when
+The CI release workflow will then build every release target and create a
+**draft** release. Check it on GitHub Releases page and *Publish* it when
 ready. A tag with a suffix (`v1.2.0-rc.1`) will become a pre-release.
 
 Before building, the release is planned; the `plan` job catches issues early:
@@ -66,6 +66,16 @@ PK_RELEASE_ASSETS names as they are
 #### finalize [--tag=TAG]
 
 - add PK_RELEASE_EXTRA, write SHA256SUMS and build/release/notes.md
+
+#### manifests [--tag=TAG] [--repository=OWNER/NAME]
+
+- a Homebrew formula (the macOS and Linux `.tar.gz` archives, per OS and
+  CPU) and winget's three manifests (the Windows `.zip`s, as portable
+  programs: every `bin/*.exe`) for the release, in build/release/manifests/.
+  The download URLs are the release's on OWNER/NAME (default
+  `PK_RELEASES_REPO`, then `GITHUB_REPOSITORY`). Copy them into your tap
+  (`Formula/<name>.rb`) and a fork of `microsoft/winget-pkgs`
+  (`manifests/...`); pk doesn't push them anywhere.
 
 #### list
 
@@ -135,6 +145,24 @@ the file is read from the environment.
 | `PK_RELEASE_HASH_LINK` | | `{sha256}` URL each hash in the notes links to |
 | `PK_RELEASE_README` | | file synced to the releases repository's `README.md` |
 | `PK_RELEASE_SYNC` | | repository files synced to the releases repository using their own names |
+| `PK_RELEASE_INSTALLERS` | | CPack installers `pack` makes too, for the targets of their OS: `DEB`, `RPM` (Linux), `WIX`, `NSIS` (Windows), `DragNDrop`, `productbuild` (macOS); named like the archive (`rocket-1.2.0-linux-x86_64.deb`). CMakeLists.txt needs `pk_enable_cpack()` |
+| `PK_RELEASE_PUBLISHER` | the repository's owner | winget's `Publisher` and the first part of its `PackageIdentifier` |
+| `PK_RELEASE_LICENSE` | | an SPDX id, for Homebrew's `license` and winget's `License` |
+| `PK_RELEASE_DESCRIPTION` | the project's name | Homebrew's `desc` and winget's `ShortDescription` |
+| `PK_RELEASE_HOMEPAGE` | the repository's page | Homebrew's `homepage` and winget's `PackageUrl` |
+
+### Installers
+
+`pk_enable_cpack()` gives CPack's installer generators what they need when the
+project doesn't: DEB's maintainer (`CPACK_PACKAGE_CONTACT`, else the vendor)
+and the *target's* architecture for DEB and RPM (cross builds included), a
+WiX upgrade GUID that stays the same for every version of the project (an
+install upgrades the one before), the project's `LICENSE` as a `.txt` WiX and
+the DMG can show, the DMG's volume name. Set any of them before
+`pk_enable_cpack()` to have your own. `pack` checks each installer's tool
+first: `rpmbuild` for RPM, WiX (`wix`, v4+, with CMake 3.30 or newer, or v3's
+`candle`) for WIX, `makensis` for NSIS. A DMG gets three tries: `hdiutil` fails
+with `Resource busy` when macOS scans the files just then.
 
 ### Targets and runners
 
@@ -158,7 +186,7 @@ compiler's folders. With `bundle` they are copied next to the binaries that
 import them; with `forbid` the release fails, used by projects that link with
 `-static` and want to ensure it is taking effect.
 
-A Linux binary build on Ubuntu 24.04 needs that rlease's glibc (2.39), and with
+A Linux binary build on Ubuntu 24.04 needs that release's glibc (2.39), and with
 GCC 14 a newer libstdc++ than older distributions ship. Link with
 `-static-libstdc++ -static-libgcc` to drop the second requirement. To drop the
 first requirement, build on an older runner via the `PK_RELEASE_RUNNERS` setting.

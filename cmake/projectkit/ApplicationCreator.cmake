@@ -167,7 +167,7 @@ function(pk_create_app)
   if(ARG_SOURCE_DIR)
     set(source_where "'${ARG_SOURCE_DIR}'")
   else()
-    set(source_where "no 'SOURCE_DIR'")
+    set(source_where "its folders (it has no 'DEFAULT_DIRS' and no 'SOURCE_DIR')")
   endif()
   if(ARG_INCLUDE_DIR)
     set(include_where "'${ARG_INCLUDE_DIR}'")
@@ -322,8 +322,10 @@ function(pk_create_app)
   endforeach()
 
   if(${prefix}_INSTALL AND NOT ARG_NO_INSTALL)
+    # iOS (and any MACOSX_BUNDLE app) makes a bundle, which goes beside the programs
     install(TARGETS ${ARG_TARGET_NAME}
-      RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+      RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
+      BUNDLE DESTINATION "${CMAKE_INSTALL_BINDIR}")
   endif()
 
   pk_register_targets(APPLICATION TARGETS ${ARG_TARGET_NAME})

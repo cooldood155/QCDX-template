@@ -41,6 +41,9 @@ inputs:
   llvm-mingw-sha256:
     description: SHA-256 of that asset, checked before it is unpacked.
     default: 534b92e067b22a6b4441f48ae9240a3341b17825d04d577eab0cf85c44b4deda
+  emsdk-version:
+    description: Emscripten SDK version emsdk installs (cross-wasm32-emscripten only).
+    default: '7.0.5'
 
 outputs:
   conan-key:
@@ -62,10 +65,11 @@ runs:
       with:
         python-version: '3.12'
 
-    # A shared kit is named by its version (a QCDX release, installed from
-    # PyPI) or is a saved kit, which only exists where it was saved.
-    - name: Install the shared kit
-      if: inputs.kit-only == 'true'
+    # A project on a shared kit (.pk/kit.conf) has no kit in its tree. The kit
+    # is named by its version (a QCDX release, installed from PyPI) or is a
+    # saved kit, which only exists where it was saved.
+    - name: Find the shared kit
+      id: kit
       shell: bash
       run: |
         [ -f .pk/kit.conf ] || exit 0
@@ -74,8 +78,7 @@ runs:
           echo "::error::.pk/kit.conf names the saved kit '$ref', which CI cannot install: run 'pk kit pull --changes' where it is saved, and commit"
           exit 1
         fi
-        python -m pip install --disable-pip-version-check "qcdx==$ref"
-        python -m qcdx kit install "$ref"
+        echo "version=$ref" >> "$GITHUB_OUTPUT"
 
     # Windows Defender scans every file written and takes sooooo long,
     # off on this throwaway runner
@@ -118,7 +121,9 @@ runs:
       run: python -m pip install --disable-pip-version-check "conan==${{ inputs.conan-version }}"
 
     # Linux builds with GCC 14 (Ubuntu 24.04's default is 13, which the cross
-    # targets keep testing). apt should only run when something is missing.
+    # targets keep testing). apt should only run when something is missing. Its
+    # update fails when one of the runner's extra sources does (Microsoft's), and
+    # Ubuntu's own are all it takes here.
     - name: Install Linux packages
       if: inputs.kit-only != 'true' && (runner.os == 'Linux')
       shell: bash
@@ -137,7 +142,7 @@ runs:
           cross-x86_64-linux-gnu)  command -v x86_64-linux-gnu-gcc  >/dev/null || packages+=(g++-x86-64-linux-gnu) ;;
         esac
         if [ ${#packages[@]} -gt 0 ]; then
-          sudo apt-get update -qq
+          sudo apt-get update -qq || true
           sudo apt-get install -y -qq --no-install-recommends "${packages[@]}"
         fi
         if [ "$TARGET" = cross-x86_64-mingw-w64 ]; then
@@ -148,8 +153,10 @@ runs:
         echo "CXX=g++-14" >> "$GITHUB_ENV"
 
     # No auto update: it can take longer than everything else in this action.
+    # Not on an Intel Mac: Homebrew has no packages for those any more and would
+    # build ccache, CMake and the rest from source.
     - name: Install ccache
-      if: inputs.kit-only != 'true' && (runner.os == 'macOS' && inputs.compiler-cache == 'true')
+      if: inputs.kit-only != 'true' && (runner.os == 'macOS' && runner.arch == 'ARM64' && inputs.compiler-cache == 'true')
       shell: bash
       env:
         HOMEBREW_NO_AUTO_UPDATE: '1'
@@ -171,6 +178,27 @@ runs:
         tar -xJf "$archive" -C "$RUNNER_TEMP/llvm-mingw" --strip-components=1
         rm -f "$archive"
         echo "$RUNNER_TEMP/llvm-mingw/bin" >> "$GITHUB_PATH"
+
+    - name: Install the Emscripten SDK
+      if: inputs.kit-only != 'true' && (inputs.target == 'cross-wasm32-emscripten')
+      shell: bash
+      env:
+        VERSION: ${{ inputs.emsdk-version }}
+      run: |
+        git clone --quiet --depth 1 --branch "$VERSION" https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+        "$RUNNER_TEMP/emsdk/emsdk" install "$VERSION"
+        "$RUNNER_TEMP/emsdk/emsdk" activate "$VERSION"
+        echo "EMSDK=$RUNNER_TEMP/emsdk" >> "$GITHUB_ENV"
+        echo "$RUNNER_TEMP/emsdk/upstream/emscripten" >> "$GITHUB_PATH"
+
+    # GitHub's runners carry an NDK: ANDROID_NDK_LATEST_HOME.
+    - name: Find the Android NDK
+      if: inputs.kit-only != 'true' && (inputs.target == 'cross-aarch64-linux-android')
+      shell: bash
+      run: |
+        if [ -z "${ANDROID_NDK_HOME:-}" ]; then
+          echo "ANDROID_NDK_HOME=${ANDROID_NDK_LATEST_HOME:?no Android NDK on this runner}" >> "$GITHUB_ENV"
+        fi
 
     - name: Point Conan at the runner temp directory
       if: inputs.kit-only != 'true' && (runner.os != 'Windows')
@@ -219,34 +247,23 @@ runs:
       shell: msys2 {0}
       run: python -m pip install --disable-pip-version-check --break-system-packages "conan==${{ inputs.conan-version }}"
 
-    # A project on a shared kit (.pk/kit.conf) has no kit in its tree: the
-    # QCDX release of that version installs it. Saved kits only exist where
-    # they were saved.
     - name: Install the shared kit
-      if: inputs.kit-only != 'true' && runner.os != 'Windows'
+      if: steps.kit.outputs.version && (inputs.kit-only == 'true' || runner.os != 'Windows')
       shell: bash
+      env:
+        KIT: ${{ steps.kit.outputs.version }}
       run: |
-        [ -f .pk/kit.conf ] || exit 0
-        ref="$(sed -n 's/^[[:space:]]*kit[[:space:]]*=[[:space:]]*\\([^[:space:]#]*\\).*/\\1/p' .pk/kit.conf | tail -1)"
-        if ! printf '%s' "$ref" | grep -Eq '^[0-9]+\\.[0-9]+\\.[0-9]+'; then
-          echo "::error::.pk/kit.conf names the saved kit '$ref', which CI cannot install: run 'pk kit pull --changes' where it is saved, and commit"
-          exit 1
-        fi
-        python -m pip install --disable-pip-version-check "qcdx==$ref"
-        python -m qcdx kit install "$ref"
+        python -m pip install --disable-pip-version-check "qcdx==$KIT"
+        python -m qcdx kit install "$KIT"
 
     - name: Install the shared kit
-      if: inputs.kit-only != 'true' && runner.os == 'Windows'
+      if: steps.kit.outputs.version && inputs.kit-only != 'true' && runner.os == 'Windows'
       shell: msys2 {0}
+      env:
+        KIT: ${{ steps.kit.outputs.version }}
       run: |
-        [ -f .pk/kit.conf ] || exit 0
-        ref="$(sed -n 's/^[[:space:]]*kit[[:space:]]*=[[:space:]]*\\([^[:space:]#]*\\).*/\\1/p' .pk/kit.conf | tail -1)"
-        if ! printf '%s' "$ref" | grep -Eq '^[0-9]+\\.[0-9]+\\.[0-9]+'; then
-          echo "::error::.pk/kit.conf names the saved kit '$ref', which CI cannot install: run 'pk kit pull --changes' where it is saved, and commit"
-          exit 1
-        fi
-        python -m pip install --disable-pip-version-check --break-system-packages "qcdx==$ref"
-        python -m qcdx kit install "$ref"
+        python -m pip install --disable-pip-version-check --break-system-packages "qcdx==$KIT"
+        python -m qcdx kit install "$KIT"
 
     # -------------------------------------------------------------------------
     # Conan cache
@@ -317,6 +334,7 @@ runs:
       env:
         DIR_VALUE: ${{ runner.temp }}/ccache
       run: |
+        mkdir -p "$DIR_VALUE"
         echo "CCACHE_DIR=$DIR_VALUE" >> "$GITHUB_ENV"
         echo "CCACHE_MAXSIZE=500M" >> "$GITHUB_ENV"
 

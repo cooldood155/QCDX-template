@@ -79,9 +79,23 @@ in this order:
 2. `$PK_KITS`, else `$PK_HOME/kits`, else `~/.pk/kits` (`%USERPROFILE%\.pk\kits`
    on Windows)
 
-When it is not there, both stop with error PK206 and the command that
-installs it. The global `pk` installs its own version's kit by itself the
-first time a project on it runs.
+When it is not there, pk stops with error PK206 and the command that installs
+it. The global `pk` installs its own version's kit by itself the first time a
+project on it runs.
+
+CMake can do without: for a release's kit it downloads that release from
+GitHub into the build tree, once (`build/native-debug/pk-kit-0.5.0/`), so
+`cmake --preset native-debug` works on a machine that has never had pk. These
+change that, as `-D` options or environment variables:
+
+| Variable | Does |
+| :-- | :-- |
+| `PK_KIT_URL` | downloads from somewhere else: the folder `v0.5.0.tar.gz` is in, or an archive itself (`.tar.gz`, `.tgz`, `.zip`). `file://` works too |
+| `PK_KIT_DOWNLOAD=OFF` | never downloads: PK206 again |
+
+A kit you saved yourself (`kit = mykit`) is on no server. Give it to others
+with `pk kit export`, or move its changes into the project with
+`pk kit pull --changes`.
 
 ## Changing a shared kit
 
@@ -157,7 +171,8 @@ project's code and CMake files as they are, adds what pk needs next to them
 `cmake/toolchains/`, the kit, the format and editor files the project has
 none of) and two lines after `project()` that load the kit, so `pk_*`
 functions can be used for new code. Dependencies stay the project's own
-(`--deps=system`); `--deps=conan` or `--deps=fetch` moves them to deps.json.
+(`--deps=system`); `--deps=conan`, `vcpkg`, `fetch`, `cpm`, `xrepo`, `conda` or
+`spack` moves them to deps.json.
 It refuses where a file of the project's own is where pk's goes (a
 `CMakePresets.json`: rename yours to `CMakeUserPresets.json`), and records
 what it added in `.pk/adopted.json`.
@@ -168,7 +183,7 @@ pk's Python) move to `cmake/modules/` (`--into=DIR`) and are the project's own
 from then on; `scripts/`, pk's settings, `.pk/`, `pk-setup`, the workflows that
 run pk's scripts and `AGENTS.md` go. CMakeLists.txt, the presets, the recipe,
 deps.json and the profiles stay, and `README.md` gets the commands that build
-without pk. Commit first: git is how to undo it.
+without pk in the place of pk's. Commit first: git is how to undo it.
 
 On a project made with `pk adopt`, eject leaves no trace of pk: the project is
 byte for byte what it was before adopt (line endings included), and what pk's

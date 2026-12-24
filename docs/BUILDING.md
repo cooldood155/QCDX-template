@@ -19,17 +19,23 @@ able to build this project:
 | Linux | `aarch64` | Clang 18+ | Itanium | glibc 2.31+ | `libgcc_s` or compiler-rt | libstdc++ or libc++ | ASan, UBSan, TSan, libFuzzer |
 | macOS 13+ | `arm64`, `x86_64` | AppleClang 15+ | Itanium | libSystem | compiler-rt + libunwind | libc++ | ASan, UBSan, TSan, libFuzzer |
 | Windows | `x86_64` | MSYS2 UCRT64 (GCC 13+) | MinGW | UCRT | `libgcc_s_seh` | libstdc++ | None |
-| Windows | `x86_64` | MSYS2 CLANG64 (Clang 18+) | MinGW | UCRT | compiler-rt + libunwind | libc++ | None |
+| Windows | `x86_64` | MSYS2 CLANG64 (Clang 18+) | MinGW | UCRT | compiler-rt + libunwind | libc++ | ASan, UBSan |
 | Windows | `arm64` | MSYS2 CLANGARM64 (Clang 18+) | MinGW | UCRT | compiler-rt + libunwind | libc++ | None |
+| Windows | `x86_64` | MSVC (Visual Studio 2022+) | MSVC | UCRT | `vcruntime140` | MSVC STL | ASan |
+| Windows | `x86_64` | clang-cl (Visual Studio 2022+) | MSVC | UCRT | `vcruntime140` | MSVC STL | ASan |
 
 Static analysis (`clang-tidy`, `cppcheck`) and coverage instrumentation are
 available for every row of the table above.
 
 **32-bit targets** are unsupported.
 
-**MSVC** (and clang-cl) is not supported yet: no profile, flag set or verify
-target exists for it. The MSVC rows elsewhere in this document describe the
-toolchain for when it is.
+**MSVC** and **clang-cl** build with `pk build --toolchain=msvc` or
+`--toolchain=clang-cl`, with Ninja, NMake Makefiles or the Visual Studio
+generator; pk loads Visual Studio's environment itself
+([`PK.md`](../cmake/projectkit/docs/PK.md#compilers-on-windows)). CI builds
+and tests both on `x86_64`. Conan's `msvc` has no C23, so their projects are
+C17 (`pk std 23 17`), and no release target in `targets.py` uses them yet
+([`PLATFORMS.md`](PLATFORMS.md#unsupported)).
 
 **IntelLLVM** is *not listed*; it builds the project on Linux and Windows
 x86_64, but adds nothing not covered by GCC and Clang.
@@ -40,8 +46,7 @@ x86_64, but adds nothing not covered by GCC and Clang.
 
 **Windows:**
 
-- `MinGW` is the only ABI this project supports that does **not** have built-in
-  sanitizers.
+- MSYS2's GCC (UCRT64) has no sanitizers; CLANG64's Clang has ASan and UBSan.
 - `MSVC` and `MSYS2` (toolchains) do **not** produce interchangeable object
   files, static libraries or import libraries; artifacts built by MSVC are
   **not** compatible with MSYS2, and vice versa.
@@ -75,6 +80,9 @@ Supported cross **targets**:
 | Linux `aarch64` | `aarch64-linux-gnu` | `aarch64-unknown-linux-gnu` | glibc | libstdc++ |
 | Windows `x86_64` | `x86_64-w64-mingw32` | `x86_64-w64-windows-gnu` | UCRT | libstdc++ |
 | Windows `aarch64` | `aarch64-w64-mingw32` | `aarch64-w64-windows-gnu` | UCRT | libstdc++ |
+
+The musl, WebAssembly, Android and iOS targets are in
+[`PLATFORMS.md`](PLATFORMS.md#the-newer-targets).
 
 Cross builds cannot run their own tests, so **ctest**, **Valgrind** and
 **fuzzing** are disabled automatically when `CMAKE_CROSSCOMPILING` is set.

@@ -8,7 +8,8 @@ function(pk_try_compile_option target condition flag)
   pk_main_language(language)
   string(MAKE_C_IDENTIFIER "${PROJECT_NAME}_has_c_${flag}" probe)
 
-  if(CMAKE_${language}_COMPILER_FRONTEND_VARIANT STREQUAL "GNU")
+  pk_frontend_variant(${language} variant)
+  if(variant STREQUAL "GNU")
     string(APPEND CMAKE_REQUIRED_FLAGS " -Werror")
   endif()
 
@@ -29,6 +30,55 @@ function(pk_try_link_option target condition flag)
   endif()
 endfunction()
 
+# Whether a compiler cache can compile here. One that can't write its folder (a
+# container's user with no home, a used up quota) fails every compile, and one
+# in front of the compiler already (CXX="ccache g++") needs no second one.
+function(pk_compiler_cache_works PROGRAM OUT_VAR)
+  pk_main_language(lang)
+  set(compiler "${CMAKE_${lang}_COMPILER}")
+  file(REAL_PATH "${compiler}" real)
+  cmake_path(GET real STEM real_name)
+  if(real_name MATCHES "^(ccache|sccache)$")
+    set(${OUT_VAR} FALSE PARENT_SCOPE)
+    return()
+  endif()
+
+  set(key "${PROGRAM}|${compiler}")
+  if(NOT "$CACHE{PK_COMPILER_CACHE_CHECKED}" STREQUAL key)
+    set(dir "${CMAKE_BINARY_DIR}/CMakeFiles/pk-compiler-cache")
+    if(lang STREQUAL "CXX")
+      set(source check.cpp)
+    else()
+      set(source check.c)
+    endif()
+    # Never the same file twice: one the cache has already is only read from it,
+    # and a cache nobody may write (another user's) would pass
+    string(RANDOM LENGTH 12 unique)
+    file(WRITE "${dir}/${source}" "int pk_check_${unique}(void) { return 0; }\n")
+    pk_frontend_variant(${lang} variant)
+    if(variant STREQUAL "MSVC")
+      set(args /nologo /c ${source} /Focheck.obj)
+    else()
+      set(args -c ${source} -o check.o)
+    endif()
+    execute_process(COMMAND "${PROGRAM}" "${compiler}" ${args}
+      WORKING_DIRECTORY "${dir}"
+      RESULT_VARIABLE status OUTPUT_VARIABLE said ERROR_VARIABLE said)
+    if(status EQUAL 0)
+      set(works TRUE)
+    else()
+      set(works FALSE)
+      string(REGEX REPLACE "\n.*$" "" said "${said}")
+      message(NOTICE
+        "${PROJECT_NAME}: building without ${PROGRAM}, it can't compile here "
+        "(${said})")
+    endif()
+    set(PK_COMPILER_CACHE_CHECKED "${key}" CACHE INTERNAL "")
+    set(PK_COMPILER_CACHE_WORKS "${works}" CACHE INTERNAL "")
+  endif()
+  set(${OUT_VAR} "$CACHE{PK_COMPILER_CACHE_WORKS}" PARENT_SCOPE)
+endfunction()
+
 macro(pk_add_options_target)
   pk_project_prefix(PK_PREFIX)
   set(_pk_target "${PROJECT_NAME}_options")
@@ -42,31 +92,32 @@ macro(pk_add_options_target)
   option(${PK_PREFIX}_REPRODUCIBLE "Strip build paths out of binaries" OFF)
   option(${PK_PREFIX}_LTO "Enable interprocedural optimization" OFF)
   option(${PK_PREFIX}_CCACHE "Use ccache or sccache when one is installed" ON)
-  option(${PK_PREFIX}_REDUCE_SIZE "Strip dead code and unroll loops" ON)
+  option(${PK_PREFIX}_REDUCE_SIZE "Strip dead code" ON)
 
   add_library(${_pk_target} INTERFACE)
   add_library(${PROJECT_NAME}::options ALIAS ${_pk_target})
   set_target_properties(${_pk_target} PROPERTIES EXPORT_NAME options)
 
-  set(_pk_gnu_ids "GNU,Clang,AppleClang,IntelLLVM")
+  pk_compiler_ids(C _pk_gnu_c_ids _pk_msvc_c_ids)
+  pk_compiler_ids(CXX _pk_gnu_cxx_ids _pk_msvc_cxx_ids)
   string(CONCAT _pk_gnu_like
-    "$<OR:$<COMPILE_LANG_AND_ID:C,${_pk_gnu_ids}>,"
-    "$<COMPILE_LANG_AND_ID:CXX,${_pk_gnu_ids}>>")
+    "$<OR:$<COMPILE_LANG_AND_ID:C,${_pk_gnu_c_ids}>,"
+    "$<COMPILE_LANG_AND_ID:CXX,${_pk_gnu_cxx_ids}>>")
   set(_pk_msvc
-    "$<OR:$<COMPILE_LANG_AND_ID:C,MSVC>,$<COMPILE_LANG_AND_ID:CXX,MSVC>>")
+    "$<OR:$<COMPILE_LANG_AND_ID:C,${_pk_msvc_c_ids}>,$<COMPILE_LANG_AND_ID:CXX,${_pk_msvc_cxx_ids}>>")
 
-  if(CMAKE_${_pk_main_lang}_COMPILER_FRONTEND_VARIANT STREQUAL "GNU")
+  pk_frontend_variant(${_pk_main_lang} _pk_variant)
+  if(_pk_variant STREQUAL "GNU")
     set(${PK_PREFIX}_COMPILER_LIKE_GNU ON CACHE INTERNAL "")
     set(${PK_PREFIX}_COMPILER_IS_MSVC OFF CACHE INTERNAL "")
     set(_pk_compiler "${_pk_gnu_like}")
-  elseif(CMAKE_${_pk_main_lang}_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+  elseif(_pk_variant STREQUAL "MSVC")
     set(${PK_PREFIX}_COMPILER_LIKE_GNU OFF CACHE INTERNAL "")
     set(${PK_PREFIX}_COMPILER_IS_MSVC ON CACHE INTERNAL "")
     set(_pk_compiler "${_pk_msvc}")
   else()
     message(FATAL_ERROR
-      "Unsupported compiler front-end: "
-      "${CMAKE_${_pk_main_lang}_COMPILER_FRONTEND_VARIANT}")
+      "Unsupported compiler front-end: ${_pk_variant}")
   endif()
 
   if(${PK_PREFIX}_SANITIZE)
@@ -162,7 +213,7 @@ macro(pk_add_options_target)
       endforeach()
 
       target_compile_definitions(${_pk_target} INTERFACE
-        "$<$<COMPILE_LANG_AND_ID:CXX,${_pk_gnu_ids}>:_GLIBCXX_ASSERTIONS>")
+        "$<$<COMPILE_LANG_AND_ID:CXX,${_pk_gnu_cxx_ids}>:_GLIBCXX_ASSERTIONS>")
 
       pk_try_link_option(${_pk_target} "${_pk_compiler}" LINKER:-z,relro)
       pk_try_link_option(${_pk_target} "${_pk_compiler}" LINKER:-z,now)
@@ -177,11 +228,21 @@ macro(pk_add_options_target)
       pk_try_link_option(${_pk_target} "${_pk_compiler}" /HIGHENTROPYVA)
     endif()
 
-    if(NOT ${PK_PREFIX}_SANITIZE)
+    # Both need an optimized build, which coverage (-O0) isn't. Whatever warns
+    # stops --werror: a second definition where the GCC has one of its own
+    # (Alpine, Gentoo), and level 3 with a GCC before 12, which only has 2.
+    if(NOT ${PK_PREFIX}_SANITIZE AND NOT ${PK_PREFIX}_COVERAGE)
+      set(_pk_fortify 3)
+      if(CMAKE_${_pk_main_lang}_COMPILER_ID STREQUAL "GNU"
+          AND CMAKE_${_pk_main_lang}_COMPILER_VERSION VERSION_LESS 12)
+        set(_pk_fortify 2)
+      endif()
       set(_pk_release "$<NOT:$<CONFIG:Debug>>")
-      set(_pk_msvc_cxx "$<COMPILE_LANG_AND_ID:CXX,MSVC>")
+      set(_pk_msvc_cxx "$<COMPILE_LANG_AND_ID:CXX,${_pk_msvc_cxx_ids}>")
+      target_compile_options(${_pk_target} INTERFACE
+        "$<$<AND:${_pk_gnu_like},${_pk_release}>:-U_FORTIFY_SOURCE>"
+        "$<$<AND:${_pk_gnu_like},${_pk_release}>:-D_FORTIFY_SOURCE=${_pk_fortify}>")
       target_compile_definitions(${_pk_target} INTERFACE
-        "$<$<AND:${_pk_gnu_like},${_pk_release}>:_FORTIFY_SOURCE=3>"
         "$<$<AND:${_pk_msvc_cxx},${_pk_release}>:_SECURE_SCL=1>")
     endif()
 
@@ -190,6 +251,14 @@ macro(pk_add_options_target)
 
   if(${PK_PREFIX}_COVERAGE)
     if(${PK_PREFIX}_COMPILER_LIKE_GNU)
+      set(CMAKE_REQUIRED_LINK_OPTIONS --coverage)
+      check_compiler_flag(${_pk_main_lang} --coverage ${PK_PREFIX}_HAS_COVERAGE)
+      unset(CMAKE_REQUIRED_LINK_OPTIONS)
+      if(NOT ${PK_PREFIX}_HAS_COVERAGE)
+        message(FATAL_ERROR
+          "This toolchain cannot build with --coverage; the runtime library is "
+          "probably not installed")
+      endif()
       target_compile_options(${_pk_target} INTERFACE
         "$<${_pk_gnu_like}:--coverage>"
         "$<${_pk_gnu_like}:-g>"
@@ -241,6 +310,9 @@ macro(pk_add_options_target)
     find_program(${PK_PREFIX}_COMPILER_CACHE NAMES ccache sccache)
 
     if(${PK_PREFIX}_COMPILER_CACHE)
+      pk_compiler_cache_works("${${PK_PREFIX}_COMPILER_CACHE}" _pk_cache_works)
+    endif()
+    if(${PK_PREFIX}_COMPILER_CACHE AND _pk_cache_works)
       foreach(_pk_lang IN ITEMS C CXX)
         if(NOT CMAKE_${_pk_lang}_COMPILER_LAUNCHER)
           set(CMAKE_${_pk_lang}_COMPILER_LAUNCHER

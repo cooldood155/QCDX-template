@@ -8,7 +8,8 @@ function(pk_add_warnings_target)
   add_library(${PROJECT_NAME}::warnings ALIAS ${target})
   set_target_properties(${target} PROPERTIES EXPORT_NAME warnings)
 
-  set(gnu_ids "GNU,Clang,AppleClang,IntelLLVM")
+  pk_compiler_ids(C gnu_c_ids msvc_c_ids)
+  pk_compiler_ids(CXX gnu_cxx_ids msvc_cxx_ids)
 
   set(gnu_common
     -Wall
@@ -39,27 +40,31 @@ function(pk_add_warnings_target)
     /w14640)
 
   target_compile_options(${target} INTERFACE
-    "$<$<COMPILE_LANG_AND_ID:C,${gnu_ids}>:${gnu_c}>"
-    "$<$<COMPILE_LANG_AND_ID:CXX,${gnu_ids}>:${gnu_cxx}>"
-    "$<$<COMPILE_LANG_AND_ID:C,MSVC>:${msvc_c}>"
-    "$<$<COMPILE_LANG_AND_ID:CXX,MSVC>:${msvc_cxx}>")
+    "$<$<COMPILE_LANG_AND_ID:C,${gnu_c_ids}>:${gnu_c}>"
+    "$<$<COMPILE_LANG_AND_ID:CXX,${gnu_cxx_ids}>:${gnu_cxx}>"
+    "$<$<COMPILE_LANG_AND_ID:C,${msvc_c_ids}>:${msvc_c}>"
+    "$<$<COMPILE_LANG_AND_ID:CXX,${msvc_cxx_ids}>:${msvc_cxx}>")
 
   if(${prefix}_WERROR)
     target_compile_options(${target} INTERFACE
-      "$<$<COMPILE_LANG_AND_ID:C,${gnu_ids}>:-Werror>"
-      "$<$<COMPILE_LANG_AND_ID:CXX,${gnu_ids}>:-Werror>"
-      "$<$<COMPILE_LANG_AND_ID:C,MSVC>:/WX>"
-      "$<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/WX>")
+      "$<$<COMPILE_LANG_AND_ID:C,${gnu_c_ids}>:-Werror>"
+      "$<$<COMPILE_LANG_AND_ID:CXX,${gnu_cxx_ids}>:-Werror>"
+      "$<$<COMPILE_LANG_AND_ID:C,${msvc_c_ids}>:/WX>"
+      "$<$<COMPILE_LANG_AND_ID:CXX,${msvc_cxx_ids}>:/WX>")
 
     set(gnu_noisy
       -Wno-error=maybe-uninitialized
       -Wno-error=null-dereference
       -Wno-error=array-bounds
-      -Wno-error=stringop-overflow
-      -Wno-error=dangling-reference)
+      -Wno-error=stringop-overflow)
+    set(gnu_noisy_cxx ${gnu_noisy})
+    # A GCC without the warning takes this for an error: it came with 13
+    if(CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 13)
+      list(APPEND gnu_noisy_cxx -Wno-error=dangling-reference)
+    endif()
 
     target_compile_options(${target} INTERFACE
       "$<$<COMPILE_LANG_AND_ID:C,GNU>:${gnu_noisy}>"
-      "$<$<COMPILE_LANG_AND_ID:CXX,GNU>:${gnu_noisy}>")
+      "$<$<COMPILE_LANG_AND_ID:CXX,GNU>:${gnu_noisy_cxx}>")
   endif()
 endfunction()
